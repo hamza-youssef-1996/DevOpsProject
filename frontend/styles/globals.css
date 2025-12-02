@@ -1,0 +1,127 @@
+@import 'antd/dist/reset.css';
+
+/* Global styles */
+html,
+body {
+  padding: 0;
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen,
+    Ubuntu, Cantarell, Fira Sans, Droid Sans, Helvetica Neue, sans-serif;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Custom styles */
+.ant-layout-content {
+  background: #f0f2f5;
+}
+
+.ant-card {
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.ant-card:hover {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+  transition: box-shadow 0.3s ease;
+}
+
+.ant-btn {
+  border-radius: 6px;
+}
+
+.ant-form-item {
+  margin-bottom: 16px;
+}
+
+/* Responsive Navigation */
+@media (max-width: 768px) {
+  .desktop-menu {
+    display: none;
+  }
+  
+  .desktop-auth {
+    display: none;
+  }
+  
+  .mobile-menu {
+    display: block;
+  }
+  
+  .ant-layout-content {
+    padding: 0 10px !important;
+  }
+  
+  .ant-layout-header {
+    padding: 0 15px !important;
+  }
+}
+
+@media (min-width: 769px) {
+  .desktop-menu {
+    display: block;
+  }
+  
+  .desktop-auth {
+    display: block;
+  }
+  
+  .mobile-menu {
+    display: none;
+  }
+}
+
+/* Additional responsive styles */
+@media (max-width: 576px) {
+  .ant-layout-content > div {
+    padding: 16px !important;
+    margin-top: 8px !important;
+  }
+  
+  .ant-card {
+    margin-bottom: 16px;
+  }
+  
+  .ant-row {
+    margin: 0 !important;
+  }
+  
+  .ant-col {
+    padding: 8px !important;
+  }
+}
+
+/* Loading and transition effects */
+.ant-spin-nested-loading > div > .ant-spin {
+  max-height: none;
+}
+
+.page-transition {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.page-transition.loaded {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Smooth scrolling */
+html {
+  scroll-behavior: smooth;
+}
+
+/* Focus styles for accessibility */
+.ant-btn:focus,
+.ant-input:focus,
+.ant-input-password:focus {
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.2);
+}

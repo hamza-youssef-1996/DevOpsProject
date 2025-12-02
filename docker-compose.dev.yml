@@ -1,0 +1,79 @@
+version: '3.8'
+
+services:
+  # MySQL Database Service for Development
+  database:
+    image: mysql:8.0
+    container_name: devops-mysql-dev
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: devpassword
+      MYSQL_DATABASE: devops_app
+      MYSQL_USER: dev_user
+      MYSQL_PASSWORD: dev_password
+    ports:
+      - "3307:3306"  # Different port to avoid conflicts
+    volumes:
+      - mysql_dev_data:/var/lib/mysql
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - devops-dev-network
+
+  # Backend API Service for Development
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: dev-dependencies  # Use dev stage for hot reload
+    container_name: devops-backend-dev
+    restart: unless-stopped
+    ports:
+      - "5001:5000"  # Different port for dev
+    environment:
+      NODE_ENV: development
+      PORT: 5000
+      DB_HOST: database
+      DB_USER: dev_user
+      DB_PASSWORD: dev_password
+      DB_NAME: devops_app
+      JWT_SECRET: development_jwt_secret_not_for_production
+      CORS_ORIGIN: http://localhost:3001
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+    depends_on:
+      - database
+    networks:
+      - devops-dev-network
+    command: npm run dev
+
+  # Frontend Service for Development
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: dependencies  # Use dependencies stage for dev
+    container_name: devops-frontend-dev
+    restart: unless-stopped
+    ports:
+      - "3001:3000"  # Different port for dev
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_URL: http://localhost:5001
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - backend
+    networks:
+      - devops-dev-network
+    command: npm run dev
+
+volumes:
+  mysql_dev_data:
+    driver: local
+
+networks:
+  devops-dev-network:
+    driver: bridge

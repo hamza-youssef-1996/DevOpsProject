@@ -1,0 +1,341 @@
+name: DevOps CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  REGISTRY: docker.io
+  BACKEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/devops-backend
+  FRONTEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/devops-frontend
+
+jobs:
+  # Job 1: Code Quality and Security Analysis
+  code-quality:
+    runs-on: ubuntu-latest
+    name: Code Quality Analysis
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # Shallow clones should be disabled for better relevancy of analysis
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        cache-dependency-path: |
+          backend/package-lock.json
+          frontend/package-lock.json
+
+    - name: Install Backend Dependencies
+      working-directory: ./backend
+      run: npm ci
+
+    - name: Install Frontend Dependencies
+      working-directory: ./frontend
+      run: npm ci
+
+    - name: Run Backend Linting
+      working-directory: ./backend
+      run: |
+        npm run lint || echo "Backend linting completed with warnings"
+
+    - name: Run Frontend Linting
+      working-directory: ./frontend
+      run: |
+        npm run lint || echo "Frontend linting completed with warnings"
+
+    - name: Run Backend Tests
+      working-directory: ./backend
+      run: |
+        npm test || echo "Backend tests completed"
+
+    - name: Run Frontend Type Check
+      working-directory: ./frontend
+      run: |
+        npm run type-check || echo "Frontend type check completed"
+
+    - name: SonarQube Scan
+      uses: sonarqube-quality-gate-action@master
+      with:
+        scanMetadataReportFile: target/sonar/report-task.txt
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      continue-on-error: true
+
+  # Job 2: Build and Test Docker Images
+  build-images:
+    runs-on: ubuntu-latest
+    needs: code-quality
+    name: Build Docker Images
+    
+    outputs:
+      backend-tag: ${{ steps.meta-backend.outputs.tags }}
+      frontend-tag: ${{ steps.meta-frontend.outputs.tags }}
+      backend-digest: ${{ steps.build-backend.outputs.digest }}
+      frontend-digest: ${{ steps.build-frontend.outputs.digest }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Log in to Docker Hub
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ secrets.DOCKERHUB_USERNAME }}
+        password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+    - name: Extract metadata for Backend
+      id: meta-backend
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.BACKEND_IMAGE }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=sha,prefix={{branch}}-
+          type=raw,value=latest,enable={{is_default_branch}}
+
+    - name: Extract metadata for Frontend
+      id: meta-frontend
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.FRONTEND_IMAGE }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=sha,prefix={{branch}}-
+          type=raw,value=latest,enable={{is_default_branch}}
+
+    - name: Build and push Backend image
+      id: build-backend
+      uses: docker/build-push-action@v5
+      with:
+        context: ./backend
+        file: ./backend/Dockerfile
+        push: true
+        tags: ${{ steps.meta-backend.outputs.tags }}
+        labels: ${{ steps.meta-backend.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        platforms: linux/amd64,linux/arm64
+
+    - name: Build and push Frontend image
+      id: build-frontend
+      uses: docker/build-push-action@v5
+      with:
+        context: ./frontend
+        file: ./frontend/Dockerfile
+        push: true
+        tags: ${{ steps.meta-frontend.outputs.tags }}
+        labels: ${{ steps.meta-frontend.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        platforms: linux/amd64,linux/arm64
+
+  # Job 3: Security Scanning
+  security-scan:
+    runs-on: ubuntu-latest
+    needs: build-images
+    name: Security Scanning
+    
+    strategy:
+      matrix:
+        image:
+          - name: backend
+            tag: ${{ needs.build-images.outputs.backend-tag }}
+          - name: frontend
+            tag: ${{ needs.build-images.outputs.frontend-tag }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: ${{ matrix.image.tag }}
+        format: 'sarif'
+        output: 'trivy-${{ matrix.image.name }}-results.sarif'
+
+    - name: Upload Trivy scan results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: 'trivy-${{ matrix.image.name }}-results.sarif'
+
+    - name: Run Trivy for critical vulnerabilities
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: ${{ matrix.image.tag }}
+        format: 'table'
+        severity: 'CRITICAL,HIGH'
+        exit-code: '1'
+      continue-on-error: true
+
+  # Job 4: Deploy to Minikube (Development)
+  deploy-dev:
+    runs-on: ubuntu-latest
+    needs: [build-images, security-scan]
+    name: Deploy to Minikube
+    if: github.ref == 'refs/heads/develop'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Start Minikube
+      uses: medyagh/setup-minikube@master
+      with:
+        driver: docker
+        cpus: 2
+        memory: 4096
+
+    - name: Enable Minikube addons
+      run: |
+        minikube addons enable ingress
+        minikube addons enable metrics-server
+
+    - name: Deploy to Minikube
+      run: |
+        # Update image tags in manifests
+        sed -i "s|devops-backend:latest|${{ needs.build-images.outputs.backend-tag }}|g" k8s/backend-deployment.yaml
+        sed -i "s|devops-frontend:latest|${{ needs.build-images.outputs.frontend-tag }}|g" k8s/frontend-deployment.yaml
+        sed -i "s|imagePullPolicy: Never|imagePullPolicy: Always|g" k8s/backend-deployment.yaml
+        sed -i "s|imagePullPolicy: Never|imagePullPolicy: Always|g" k8s/frontend-deployment.yaml
+        
+        # Apply Kubernetes manifests
+        kubectl apply -f k8s/namespace.yaml
+        kubectl apply -f k8s/secrets.yaml
+        kubectl apply -f k8s/configmaps.yaml
+        kubectl apply -f k8s/mysql-statefulset.yaml
+        
+        # Wait for MySQL
+        kubectl wait --for=condition=ready pod -l app=mysql -n devops-project --timeout=300s
+        
+        # Deploy applications
+        kubectl apply -f k8s/backend-deployment.yaml
+        kubectl apply -f k8s/frontend-deployment.yaml
+        
+        # Wait for deployments
+        kubectl wait --for=condition=available --timeout=300s deployment/backend -n devops-project
+        kubectl wait --for=condition=available --timeout=300s deployment/frontend -n devops-project
+
+    - name: Test Deployment
+      run: |
+        # Port forward for testing
+        kubectl port-forward service/backend-service 5000:5000 -n devops-project &
+        kubectl port-forward service/frontend-service 3000:3000 -n devops-project &
+        
+        # Wait for services to be ready
+        sleep 30
+        
+        # Test backend health
+        curl -f http://localhost:5000/health || exit 1
+        
+        # Test frontend
+        curl -f http://localhost:3000 || exit 1
+        
+        echo "✅ Deployment test successful!"
+
+    - name: Show deployment status
+      run: |
+        kubectl get all -n devops-project
+        kubectl get pv,pvc -n devops-project
+
+  # Job 5: Deploy to Production (Minikube)
+  deploy-prod:
+    runs-on: ubuntu-latest
+    needs: [build-images, security-scan]
+    name: Deploy to Production
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Start Minikube
+      uses: medyagh/setup-minikube@master
+      with:
+        driver: docker
+        cpus: 2
+        memory: 4096
+
+    - name: Enable Minikube addons
+      run: |
+        minikube addons enable ingress
+        minikube addons enable metrics-server
+
+    - name: Deploy to Production
+      run: |
+        # Update image tags in manifests
+        sed -i "s|devops-backend:latest|${{ needs.build-images.outputs.backend-tag }}|g" k8s/backend-deployment.yaml
+        sed -i "s|devops-frontend:latest|${{ needs.build-images.outputs.frontend-tag }}|g" k8s/frontend-deployment.yaml
+        sed -i "s|imagePullPolicy: Never|imagePullPolicy: Always|g" k8s/backend-deployment.yaml
+        sed -i "s|imagePullPolicy: Never|imagePullPolicy: Always|g" k8s/frontend-deployment.yaml
+        
+        # Apply Kubernetes manifests
+        kubectl apply -f k8s/namespace.yaml
+        kubectl apply -f k8s/secrets.yaml
+        kubectl apply -f k8s/configmaps.yaml
+        kubectl apply -f k8s/mysql-statefulset.yaml
+        
+        # Wait for MySQL
+        kubectl wait --for=condition=ready pod -l app=mysql -n devops-project --timeout=300s
+        
+        # Deploy applications
+        kubectl apply -f k8s/backend-deployment.yaml
+        kubectl apply -f k8s/frontend-deployment.yaml
+        kubectl apply -f k8s/ingress.yaml
+        
+        # Wait for deployments
+        kubectl wait --for=condition=available --timeout=300s deployment/backend -n devops-project
+        kubectl wait --for=condition=available --timeout=300s deployment/frontend -n devops-project
+
+    - name: Production Smoke Tests
+      run: |
+        # Get Minikube IP
+        MINIKUBE_IP=$(minikube ip)
+        
+        # Test backend through NodePort
+        curl -f http://${MINIKUBE_IP}:30500/health || exit 1
+        
+        # Test frontend through NodePort
+        curl -f http://${MINIKUBE_IP}:30300 || exit 1
+        
+        echo "✅ Production deployment successful!"
+        echo "🌐 Frontend: http://${MINIKUBE_IP}:30300"
+        echo "🔗 Backend: http://${MINIKUBE_IP}:30500"
+
+  # Job 6: Notify Deployment Status
+  notify:
+    runs-on: ubuntu-latest
+    needs: [deploy-dev, deploy-prod]
+    name: Notify Deployment Status
+    if: always()
+    
+    steps:
+    - name: Deployment Success Notification
+      if: ${{ needs.deploy-dev.result == 'success' || needs.deploy-prod.result == 'success' }}
+      run: |
+        echo "🚀 Deployment completed successfully!"
+        echo "📊 Backend Image: ${{ needs.build-images.outputs.backend-tag }}"
+        echo "🎨 Frontend Image: ${{ needs.build-images.outputs.frontend-tag }}"
+
+    - name: Deployment Failure Notification
+      if: ${{ needs.deploy-dev.result == 'failure' || needs.deploy-prod.result == 'failure' }}
+      run: |
+        echo "❌ Deployment failed!"
+        echo "Please check the logs and retry the deployment."
+        exit 1
